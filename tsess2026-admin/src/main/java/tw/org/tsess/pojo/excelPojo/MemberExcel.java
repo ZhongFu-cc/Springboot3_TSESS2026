@@ -50,6 +50,9 @@ public class MemberExcel {
 	@ExcelProperty("資格的補充")
 	private String categoryExtra;
 
+	@ExcelProperty("備註")
+	private String remark;
+
 	@ExcelProperty("收據抬頭統編")
 	private String receipt;
 

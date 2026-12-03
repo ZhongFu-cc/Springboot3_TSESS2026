@@ -93,6 +93,9 @@ public class AttendeesExcel {
 	@ExcelProperty("主報名者(master),子報名者(slave)")
 	private String groupRole;
 	
+	@ExcelProperty("備註")
+	private String remark;
+
 	@ExcelProperty(value = "簽到QRCode")
 	private byte[] QRcodeImage;
 
