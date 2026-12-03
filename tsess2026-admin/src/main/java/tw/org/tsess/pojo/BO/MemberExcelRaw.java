@@ -49,6 +49,9 @@ public class MemberExcelRaw {
 	@Schema(description = "會員資格的身份補充")
 	private String categoryExtra;
 
+	@Schema(description = "備註")
+	private String remark;
+
 	@Schema(description = "收據抬頭統編")
 	private String receipt;
 
