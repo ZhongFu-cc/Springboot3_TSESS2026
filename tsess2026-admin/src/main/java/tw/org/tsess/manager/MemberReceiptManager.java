@@ -254,7 +254,10 @@ public class MemberReceiptManager {
 
 		// 字串欄位一律以空字串代替 null , 模板的 textField 沒設 blankWhenNull 時,
 		// 傳 null 會在收據上印出 "null" 四個字
-		parameters.put("RECEIPT_NO", this.blankIfNull(receipt.getReceiptNo()));
+		// 模板的 $P{RECEIPT_NO} 只是參數名還沿用舊的, 它的 textField 實際位置 (x=117 y=236)
+		// 落在底版圖的「統一編號:」那條空格上, 所以這格要餵統編, 不是收據編號;
+		// 模板另外宣告的 $P{TAX_ID} 沒有對應的 textField , 傳了也印不出來
+		parameters.put("RECEIPT_NO", this.blankIfNull(receipt.getTaxId()));
 		parameters.put("SERIAL_NO", this.blankIfNull(receipt.getSerialNo()));
 		parameters.put("PAYER_NAME", this.blankIfNull(receipt.getPayerName()));
 		parameters.put("MEMBER_NO", this.blankIfNull(receipt.getMemberNo()));
