@@ -169,4 +169,12 @@ public class AttendeesServiceImpl extends ServiceImpl<AttendeesMapper, Attendees
 
 
 
+	@Override
+	public List<Attendees> getAttendeesListWithSequenceNo() {
+		LambdaQueryWrapper<Attendees> attendeesWrapper = new LambdaQueryWrapper<>();
+		attendeesWrapper.isNotNull(Attendees::getSequenceNo);
+		attendeesWrapper.orderByAsc(Attendees::getSequenceNo);
+		return baseMapper.selectList(attendeesWrapper);
+	}
+
 }
