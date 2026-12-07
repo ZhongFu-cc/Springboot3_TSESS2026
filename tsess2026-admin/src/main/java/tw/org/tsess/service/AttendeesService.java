@@ -93,4 +93,12 @@ public interface AttendeesService extends IService<Attendees> {
 	 */
 	Integer countTotalShouldAttend();
 
+	/**
+	 * 查詢所有已編列流水序號 (sequence_no 不為 NULL) 的與會者<br>
+	 * 依流水序號由小到大排序 , 批量開立收據時使用
+	 * 
+	 * @return
+	 */
+	List<Attendees> getAttendeesListWithSequenceNo();
+
 }
