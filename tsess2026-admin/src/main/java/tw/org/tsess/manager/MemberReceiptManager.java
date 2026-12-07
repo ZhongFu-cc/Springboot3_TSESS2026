@@ -601,7 +601,7 @@ public class MemberReceiptManager {
 
 	/**
 	 * 收據在 ZIP 裡的檔名<br>
-	 * 一律是「姓名_收據流水號.pdf」, 例如 王小明_E-5606.pdf<br>
+	 * 一律是「收據流水號_姓名.pdf」, 例如 E-5606_王小明.pdf<br>
 	 * 姓名以中文姓名為主 , 沒有中文姓名退回 firstName + " " + lastName (例如 John Doe) ,
 	 * 兩者都沒有才用 member_{memberId}
 	 *
@@ -623,9 +623,9 @@ public class MemberReceiptManager {
 
 		baseName = this.toSafeFileName(baseName);
 
-		// 檔名一律「姓名_流水號」, 流水號本身唯一 , 所以同名的人不會互相覆蓋;
+		// 檔名一律「流水號_姓名」, 解壓後即可依流水號排序 , 流水號本身唯一 , 同名的人不會互相覆蓋;
 		// 流水號理論上不會是 null (沒有流水號的人根本不在這份名單裡) , 萬一真的沒有 , 再以 (2) (3) 區隔
-		String candidate = serialNo == null ? baseName : baseName + "_" + serialNo;
+		String candidate = serialNo == null ? baseName : serialNo + "_" + baseName;
 
 		if (!usedFileNames.add(candidate + ".pdf")) {
 			int index = 2;
