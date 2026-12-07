@@ -34,7 +34,7 @@
 		<element kind="textField" uuid="a504b1c9-eaf4-48f5-acac-4ffd499fb29f" x="98" y="113" width="100" height="19" fontName="新細明體" hTextAlign="Center" vTextAlign="Middle">
 			<expression><![CDATA[$P{PAYER_NAME}]]></expression>
 		</element>
-		<element kind="textField" uuid="3563f284-d7ed-49f4-a754-8054072e55e2" x="113" y="156" width="79" height="14" hTextAlign="Left" vTextAlign="Middle">
+		<element kind="textField" uuid="3563f284-d7ed-49f4-a754-8054072e55e2" x="113" y="156" width="79" height="14" fontName="新細明體" hTextAlign="Left" vTextAlign="Middle">
 			<expression><![CDATA[$P{MEMBER_NO}]]></expression>
 		</element>
 		<element kind="textField" uuid="9ba4a472-6b79-49c2-b355-8ecd82501ab2" x="117" y="236" width="93" height="16" hTextAlign="Left" vTextAlign="Middle">
