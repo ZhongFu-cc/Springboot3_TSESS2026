@@ -4,14 +4,20 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.core.io.ClassPathResource;
@@ -27,6 +33,8 @@ import net.sf.jasperreports.engine.JRException;
 import net.sf.jasperreports.engine.JasperExportManager;
 import net.sf.jasperreports.engine.JasperFillManager;
 import net.sf.jasperreports.engine.JasperPrint;
+import net.sf.jasperreports.engine.JasperReport;
+import net.sf.jasperreports.engine.util.JRLoader;
 import tw.org.tsess.constants.OrderConstants;
 import tw.org.tsess.enums.OrderStatusEnum;
 import tw.org.tsess.exception.MemberException;
@@ -69,6 +77,12 @@ public class MemberReceiptManager {
 	 * Jasper 會依序以 檔案 → URL → classpath 去找, 打包成 jar 之後仍讀得到
 	 */
 	private final String RECEIPT_TEMPLATE_BG_PATH = "jasperTemplate/TSESS_Receipt_Customer-Copy.png";
+
+	/**
+	 * 存根聯的底版圖 classpath 位置<br>
+	 * 批量開立 (學會留存用) 時使用 , 用法同 RECEIPT_TEMPLATE_BG_PATH , 傳位置字串給 $P{BG_IMAGE}
+	 */
+	private final String RECEIPT_COUNTERFOIL_BG_PATH = "jasperTemplate/TSESS_Receipt_Counterfoil.png";
 
 	/**
 	 * 收據流水號的前綴<br>
@@ -454,6 +468,227 @@ public class MemberReceiptManager {
 
 		log.warn("訂單 {} 無法取得完成日期 , 收據日期將留白", order.getOrdersId());
 		return null;
+	}
+
+	/**
+	 * 批量產生「存根聯」收據 PDF , 並以 ZIP 壓縮檔回應<br>
+	 * 對象是所有已編列流水序號 (attendees.sequence_no 不為 NULL) 的與會者,
+	 * 底版圖換成存根聯 {@link #RECEIPT_COUNTERFOIL_BG_PATH} , 其餘欄位與單張收據完全相同
+	 * <p>
+	 * 1. 檔名以 member.chinese_name 命名 , 同名時後面補上收據流水號 (例如 王小明_E-5606.pdf)<br>
+	 * 2. 沒有中文姓名的人改用英文姓名 , 連英文姓名也沒有才用 member_{memberId}<br>
+	 * 3. 沒有中文姓名、或是開立收據失敗 (例如查無已付款的註冊費訂單) 的人,
+	 * 會一併記錄在 ZIP 內的「_收據開立說明.txt」, 方便學會人工核對
+	 *
+	 * @param response
+	 * @throws IOException
+	 */
+	public void generateReceiptCounterfoilZip(HttpServletResponse response) throws IOException {
+
+		// 1.拿到所有已編列流水序號的與會者 , 以及他們對應的會員資料
+		List<Attendees> attendeesList = attendeesService.getAttendeesListWithSequenceNo();
+		Map<Long, Member> memberMap = memberService.getMemberMapByAttendeesList(attendeesList);
+
+		// 2.收據模板只載入一次 , 不要每個人都重新讀一遍 .jasper
+		JasperReport jasperReport = this.loadReceiptTemplate();
+
+		// 3.設定 ZIP 的回應標頭 , 中文檔名以 RFC 5987 的 filename* 傳遞 , 避免亂碼
+		response.reset();
+		response.setContentType("application/zip");
+		response.setCharacterEncoding("UTF-8");
+		String zipFileName = URLEncoder.encode("學會收據存根聯", StandardCharsets.UTF_8).replaceAll("\\+", "%20");
+		response.setHeader("Content-disposition", "attachment;filename*=UTF-8''" + zipFileName + ".zip");
+
+		// 4.逐人開立收據 , 直接寫進 ZIP 串流 , 不在記憶體裡堆整包檔案
+		// 檔名重複的紀錄 , 用來判斷要不要補上流水號
+		Set<String> usedFileNames = new HashSet<>();
+		// 沒有中文姓名的人
+		List<String> noChineseNameList = new ArrayList<>();
+		// 開立失敗的人
+		List<String> failedList = new ArrayList<>();
+		int successCount = 0;
+
+		try (ZipOutputStream zipOutputStream = new ZipOutputStream(response.getOutputStream(),
+				StandardCharsets.UTF_8)) {
+
+			for (Attendees attendees : attendeesList) {
+
+				Long memberId = attendees.getMemberId();
+				Member member = memberMap.get(memberId);
+				String serialNo = this.toReceiptSerialNo(attendees.getSequenceNo());
+
+				// 4-1.查無會員資料 , 收據沒有繳款人可以印 , 直接記錄跳過
+				if (member == null) {
+					failedList.add(String.format("%s (memberId=%s) : 查無會員資料", serialNo, memberId));
+					continue;
+				}
+
+				// 4-2.沒有中文姓名的人要回報給學會 , 檔名退回英文姓名
+				String chineseName = StringUtils.trimToNull(member.getChineseName());
+				if (chineseName == null) {
+					noChineseNameList.add(String.format("%s (memberId=%s) : %s", serialNo, memberId,
+							StringUtils.defaultIfBlank(this.resolvePayerName(member), "無姓名資料")));
+				}
+
+				// 4-3.產生這個人的存根聯 PDF , 單一個人失敗不中斷整包壓縮檔
+				byte[] pdfBytes;
+				try {
+					pdfBytes = this.toReceiptPdfBytes(jasperReport, memberId, RECEIPT_COUNTERFOIL_BG_PATH);
+				} catch (Exception e) {
+					log.error("會員 {} 開立存根聯收據失敗 : {}", memberId, e.getMessage());
+					failedList.add(String.format("%s (memberId=%s) : %s", serialNo, memberId, e.getMessage()));
+					continue;
+				}
+
+				// 4-4.寫入 ZIP
+				String entryName = this.resolveReceiptFileName(member, serialNo, usedFileNames);
+				zipOutputStream.putNextEntry(new ZipEntry(entryName));
+				zipOutputStream.write(pdfBytes);
+				zipOutputStream.closeEntry();
+				successCount++;
+			}
+
+			// 5.把「沒有中文姓名」與「開立失敗」的名單一併放進壓縮檔
+			this.writeReceiptSummaryEntry(zipOutputStream, attendeesList.size(), successCount, noChineseNameList,
+					failedList);
+
+			zipOutputStream.finish();
+		}
+
+		log.info("批量開立存根聯收據完成 , 應開立 {} 人 , 成功 {} 人 , 無中文姓名 {} 人 , 失敗 {} 人", attendeesList.size(), successCount,
+				noChineseNameList.size(), failedList.size());
+	}
+
+	/**
+	 * 載入收據的 .jasper 模板<br>
+	 * 批量開立時模板只需要載入一次 , 之後每個人共用同一份 JasperReport
+	 *
+	 * @return
+	 * @throws IOException
+	 */
+	private JasperReport loadReceiptTemplate() throws IOException {
+
+		Resource resource = new ClassPathResource(RECEIPT_TEMPLATE_PATH);
+
+		try (InputStream inputStream = resource.getInputStream()) {
+			return (JasperReport) JRLoader.loadObject(inputStream);
+		} catch (JRException e) {
+			log.error("載入收據模板失敗 : {}", e.getMessage());
+			throw new IOException("載入收據模板失敗", e);
+		}
+	}
+
+	/**
+	 * 產生單一會員的收據 PDF 位元組<br>
+	 * 底版圖由外面決定 , 因此存根聯 / 收執聯都走這個方法
+	 *
+	 * @param jasperReport 已載入的收據模板
+	 * @param memberId
+	 * @param backgroundImagePath 底版圖的 classpath 位置
+	 * @return
+	 * @throws JRException
+	 */
+	private byte[] toReceiptPdfBytes(JasperReport jasperReport, Long memberId, String backgroundImagePath)
+			throws JRException {
+
+		Map<String, Object> parameters = this.buildReceiptParameters(memberId);
+		parameters.put("BG_IMAGE", backgroundImagePath);
+
+		JasperPrint print = JasperFillManager.fillReport(jasperReport, parameters, new JREmptyDataSource());
+
+		return JasperExportManager.exportReportToPdf(print);
+	}
+
+	/**
+	 * 收據在 ZIP 裡的檔名<br>
+	 * 一律是「姓名_收據流水號.pdf」, 例如 王小明_E-5606.pdf<br>
+	 * 姓名以中文姓名為主 , 沒有中文姓名退回 firstName + " " + lastName (例如 John Doe) ,
+	 * 兩者都沒有才用 member_{memberId}
+	 *
+	 * @param member
+	 * @param serialNo 收據流水號 , 例如 E-5606
+	 * @param usedFileNames 已使用過的檔名
+	 * @return
+	 */
+	private String resolveReceiptFileName(Member member, String serialNo, Set<String> usedFileNames) {
+
+		String baseName = StringUtils.trimToNull(member.getChineseName());
+		if (baseName == null) {
+			// resolvePayerName 會以空格相連 firstName 與 lastName , 例如 "John Doe"
+			baseName = StringUtils.trimToNull(this.resolvePayerName(member));
+		}
+		if (baseName == null) {
+			baseName = "member_" + member.getMemberId();
+		}
+
+		baseName = this.toSafeFileName(baseName);
+
+		// 檔名一律「姓名_流水號」, 流水號本身唯一 , 所以同名的人不會互相覆蓋;
+		// 流水號理論上不會是 null (沒有流水號的人根本不在這份名單裡) , 萬一真的沒有 , 再以 (2) (3) 區隔
+		String candidate = serialNo == null ? baseName : baseName + "_" + serialNo;
+
+		if (!usedFileNames.add(candidate + ".pdf")) {
+			int index = 2;
+			while (!usedFileNames.add(candidate + "(" + index + ").pdf")) {
+				index++;
+			}
+			candidate = candidate + "(" + index + ")";
+		}
+
+		return candidate + ".pdf";
+	}
+
+	/**
+	 * 檔名裡不能出現的字元一律換成底線<br>
+	 * 會員姓名是自行填寫的欄位 , 可能夾帶 / \ : 等字元 , 直接當檔名會解壓失敗
+	 *
+	 * @param fileName
+	 * @return
+	 */
+	private String toSafeFileName(String fileName) {
+		return fileName.replaceAll("[\\\\/:*?\"<>|\\r\\n\\t]", "_").trim();
+	}
+
+	/**
+	 * 在 ZIP 內附一份開立說明<br>
+	 * 把「沒有中文姓名」與「開立失敗」的名單寫進去 , 學會解壓後即可核對
+	 *
+	 * @param zipOutputStream
+	 * @param totalCount
+	 * @param successCount
+	 * @param noChineseNameList
+	 * @param failedList
+	 * @throws IOException
+	 */
+	private void writeReceiptSummaryEntry(ZipOutputStream zipOutputStream, int totalCount, int successCount,
+			List<String> noChineseNameList, List<String> failedList) throws IOException {
+
+		StringBuilder summary = new StringBuilder();
+		summary.append("學會收據 (存根聯) 批量開立說明").append(System.lineSeparator());
+		summary.append("應開立人數 (attendees.sequence_no 不為 NULL) : ").append(totalCount).append(System.lineSeparator());
+		summary.append("實際開立份數 : ").append(successCount).append(System.lineSeparator());
+		summary.append(System.lineSeparator());
+
+		summary.append("【沒有中文姓名 , 檔名改用英文姓名】 共 ").append(noChineseNameList.size()).append(" 人")
+				.append(System.lineSeparator());
+		if (noChineseNameList.isEmpty()) {
+			summary.append("(無)").append(System.lineSeparator());
+		} else {
+			noChineseNameList.forEach(item -> summary.append(item).append(System.lineSeparator()));
+		}
+		summary.append(System.lineSeparator());
+
+		summary.append("【開立失敗 , 未收錄在壓縮檔內】 共 ").append(failedList.size()).append(" 人")
+				.append(System.lineSeparator());
+		if (failedList.isEmpty()) {
+			summary.append("(無)").append(System.lineSeparator());
+		} else {
+			failedList.forEach(item -> summary.append(item).append(System.lineSeparator()));
+		}
+
+		zipOutputStream.putNextEntry(new ZipEntry("_收據開立說明.txt"));
+		zipOutputStream.write(summary.toString().getBytes(StandardCharsets.UTF_8));
+		zipOutputStream.closeEntry();
 	}
 
 }

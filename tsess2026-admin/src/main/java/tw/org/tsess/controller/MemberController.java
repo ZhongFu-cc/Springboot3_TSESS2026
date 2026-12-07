@@ -487,6 +487,26 @@ public class MemberController {
 
 	}
 
+	/**
+	 * 批量產生學會收據 (存根聯) , 回應 ZIP 壓縮檔<br>
+	 * 對象為所有已編列流水序號 (attendees.sequence_no 不為 NULL) 的與會者,
+	 * 檔名以會員的中文姓名命名 , 測試時不能使用 knife4j 或者 swagger
+	 *
+	 * @param response
+	 * @throws IOException
+	 */
+	@Operation(summary = "批量產生學會收據(存根聯) , 回應ZIP壓縮檔")
+	@SaCheckRole("super-admin")
+//	@Parameters({
+//			@Parameter(name = "Authorization", description = "請求頭token,token-value開頭必須為Bearer ", required = true, in = ParameterIn.HEADER), })
+	@GetMapping("receipt/counterfoil/zip")
+	public void generateReceiptCounterfoilZip(HttpServletResponse response) throws IOException {
+
+		// 由Manager 查出所有已編列流水序號的與會者 , 逐人開立存根聯收據並壓縮
+		memberReceiptManager.generateReceiptCounterfoilZip(response);
+
+	}
+
 	/** 以下是跟Tag有關的Controller */
 
 	@Operation(summary = "根據會員ID 查詢會員資料及他持有的標籤")
