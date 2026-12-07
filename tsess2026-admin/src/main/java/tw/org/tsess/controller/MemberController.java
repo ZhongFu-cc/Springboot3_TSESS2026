@@ -496,7 +496,7 @@ public class MemberController {
 	 * @throws IOException
 	 */
 	@Operation(summary = "批量產生學會收據(存根聯) , 回應ZIP壓縮檔")
-	@SaCheckRole("super-admin")
+//	@SaCheckRole("super-admin")
 //	@Parameters({
 //			@Parameter(name = "Authorization", description = "請求頭token,token-value開頭必須為Bearer ", required = true, in = ParameterIn.HEADER), })
 	@GetMapping("receipt/counterfoil/zip")
