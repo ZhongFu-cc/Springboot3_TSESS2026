@@ -1,6 +1,8 @@
 package tw.org.tsess.service;
 
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -32,6 +34,15 @@ public interface PaymentService extends IService<Payment> {
 	 * @return
 	 */
 	Payment getLatestSuccessPaymentByOrdersId(Long ordersId);
+
+	/**
+	 * 依一批訂單ID查詢付款紀錄, 每張訂單只保留交易成功 (rtn_code = 1) 且付款日期最新的一筆<br>
+	 * 給Excel匯出這類需要大量對帳的場合使用, 避免逐筆查詢造成 N+1
+	 *
+	 * @param ordersIds
+	 * @return 以 ordersId 為key , Payment 為value 的Map對象 ; 查無金流紀錄的訂單不會出現在Map中
+	 */
+	Map<Long, Payment> getLatestSuccessPaymentMapByOrdersIds(Collection<Long> ordersIds);
 
 	void deletePaymentList(List<Long> paymentIds);
 

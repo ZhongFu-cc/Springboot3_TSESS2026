@@ -5,6 +5,8 @@ import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Value;
@@ -35,8 +37,11 @@ import tw.org.tsess.pojo.VO.AttendeesStatsVO;
 import tw.org.tsess.pojo.VO.AttendeesVO;
 import tw.org.tsess.pojo.VO.CheckinRecordVO;
 import tw.org.tsess.pojo.VO.ImportResultVO;
+import tw.org.tsess.enums.OrderStatusEnum;
 import tw.org.tsess.pojo.entity.Attendees;
 import tw.org.tsess.pojo.entity.Member;
+import tw.org.tsess.pojo.entity.Orders;
+import tw.org.tsess.pojo.entity.Payment;
 import tw.org.tsess.pojo.excelPojo.AttendeesExcel;
 import tw.org.tsess.pojo.excelPojo.AttendeesUpdateExcel;
 import tw.org.tsess.service.AsyncService;
@@ -47,6 +52,7 @@ import tw.org.tsess.service.MemberService;
 import tw.org.tsess.service.MemberTagService;
 import tw.org.tsess.service.NotificationService;
 import tw.org.tsess.service.OrdersService;
+import tw.org.tsess.service.PaymentService;
 import tw.org.tsess.service.TagService;
 import tw.org.tsess.utils.QrcodeUtil;
 
@@ -71,6 +77,7 @@ public class AttendeesProfileManager {
 	private final AttendeesTagService attendeesTagService;
 	private final AttendeesConvert attendeesConvert;
 	private final OrdersService ordersService;
+	private final PaymentService paymentService;
 	private final CheckinRecordService checkinRecordService;
 	private final TagService tagService;
 	private final NotificationService notificationService;
@@ -243,21 +250,57 @@ public class AttendeesProfileManager {
 		// 3.高效獲取所有attendees
 		List<Attendees> attendeesList = attendeesService.getAttendeesEfficiently();
 
-		// 4.資料轉換成Excel
+		// 4.一次撈出 會員-註冊費訂單 的映射對象, 以及這批訂單對應的綠界金流紀錄, 避免逐筆查詢
+		Set<Long> memberIds = attendeesList.stream()
+				.map(Attendees::getMemberId)
+				.filter(Objects::nonNull)
+				.collect(Collectors.toSet());
+		Map<Long, Orders> ordersMap = ordersService.getRegistrationOrderMapByMemberId(memberIds);
+		Set<Long> ordersIds = ordersMap.values().stream()
+				.map(Orders::getOrdersId)
+				.collect(Collectors.toSet());
+		Map<Long, Payment> paymentMap = paymentService.getLatestSuccessPaymentMapByOrdersIds(ordersIds);
+
+		// 5.資料轉換成Excel
 		List<AttendeesExcel> excelData = attendeesList.stream().map(attendees -> {
 
-			// 4-1放入Member轉換成VO對象
+			// 5-1放入Member轉換成VO對象
 			AttendeesVO attendeesVO = attendeesConvert.entityToVO(attendees);
 			attendeesVO.setMember(memberMap.get(attendees.getMemberId()));
 			AttendeesExcel attendeesExcel = attendeesConvert.voToExcel(attendeesVO);
 
-			// 4-2 獲取與會者的簡易簽到記錄
+			// 5-2 獲取與會者的簡易簽到記錄
 			CheckinInfoBO checkinInfoBO = checkinRecordService
 					.getLastCheckinRecordByAttendeesId(attendees.getAttendeesId());
 			attendeesExcel.setFirstCheckinTime(checkinInfoBO.getCheckinTime());
 			attendeesExcel.setLastCheckoutTime(checkinInfoBO.getCheckoutTime());
 
-			// 4-3匯出專屬簽到/退 QRcode
+			// 5-3 補上註冊費訂單金額與付款狀態 , 再拿 ordersId 去對綠界金流紀錄
+			Orders orders = ordersMap.get(attendees.getMemberId());
+			if (orders != null) {
+				attendeesExcel.setOrdersId(orders.getOrdersId().toString());
+				attendeesExcel.setItemsSummary(orders.getItemsSummary());
+				attendeesExcel.setTotalAmount(orders.getTotalAmount());
+				if (orders.getStatus() != null) {
+					attendeesExcel.setOrderStatus(OrderStatusEnum.fromValue(orders.getStatus()).getLabelZh());
+				}
+
+				// 人工確認收款(匯款)沒有走綠界, 查無金流紀錄時金流欄位留白
+				Payment payment = paymentMap.get(orders.getOrdersId());
+				if (payment != null) {
+					attendeesExcel.setPaymentType(payment.getPaymentType());
+					attendeesExcel.setTradeAmt(payment.getTradeAmt());
+					attendeesExcel.setPaymentDate(payment.getPaymentDate());
+					attendeesExcel.setTradeNumber(payment.getTradeNumber());
+					attendeesExcel.setMerchantTradeNumber(payment.getMerchantTradeNumber());
+					attendeesExcel.setPaymentTypeChargeFee(payment.getPaymentTypeChargeFee());
+					attendeesExcel.setNetReceivedAmount(this.calculateNetReceivedAmount(payment));
+				}
+			} else {
+				log.warn("與會者 {} 查無註冊費訂單 , 訂單與金流欄位留白", attendees.getAttendeesId());
+			}
+
+			// 5-4匯出專屬簽到/退 QRcode
 			try {
 				attendeesExcel.setQRcodeImage(
 						QrcodeUtil.generateBase64QRCode(attendeesVO.getAttendeesId().toString(), 200, 200));
@@ -272,6 +315,24 @@ public class AttendeesProfileManager {
 
 		EasyExcel.write(response.getOutputStream(), AttendeesExcel.class).sheet("與會者列表").doWrite(excelData);
 
+	}
+
+	/**
+	 * 計算實收金額 , 也就是實際交易金額 扣掉 綠界的交易手續費<br>
+	 * 交易金額本身沒有值就無從計算 , 回傳null讓Excel留白 ; 手續費沒有值 (例如免手續費) 則視為0
+	 *
+	 * @param payment
+	 * @return
+	 */
+	private Integer calculateNetReceivedAmount(Payment payment) {
+
+		if (payment == null || payment.getTradeAmt() == null) {
+			return null;
+		}
+
+		int chargeFee = payment.getPaymentTypeChargeFee() != null ? payment.getPaymentTypeChargeFee() : 0;
+
+		return payment.getTradeAmt() - chargeFee;
 	}
 
 	/**
