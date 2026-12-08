@@ -1,6 +1,13 @@
 package tw.org.tsess.service.impl;
 
+import java.util.Collection;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 
@@ -78,6 +85,40 @@ public class PaymentServiceImpl extends ServiceImpl<PaymentMapper, Payment> impl
 				.last("LIMIT 1");
 
 		return baseMapper.selectOne(paymentWrapper);
+	}
+
+	@Override
+	public Map<Long, Payment> getLatestSuccessPaymentMapByOrdersIds(Collection<Long> ordersIds) {
+
+		// 1.沒有訂單就不用查了, 直接回傳空Map
+		if (ordersIds == null || ordersIds.isEmpty()) {
+			return Map.of();
+		}
+
+		// 2.過濾掉null的訂單ID, 避免 in 條件帶到 null
+		Set<Long> validOrdersIds = ordersIds.stream()
+				.filter(Objects::nonNull)
+				.collect(Collectors.toSet());
+
+		if (validOrdersIds.isEmpty()) {
+			return Map.of();
+		}
+
+		// 3.一次撈出這批訂單所有交易成功 (rtn_code = 1) 的金流紀錄
+		LambdaQueryWrapper<Payment> paymentWrapper = new LambdaQueryWrapper<>();
+		paymentWrapper.in(Payment::getOrdersId, validOrdersIds)
+				.eq(Payment::getRtnCode, "1");
+		List<Payment> paymentList = baseMapper.selectList(paymentWrapper);
+
+		// 4.同一張訂單理論上只會有一筆, 仍以付款日期最新的那筆為準 (付款日期為null的優先度最低)
+		Comparator<Payment> byPaymentDate = Comparator.comparing(Payment::getPaymentDate,
+				Comparator.nullsFirst(Comparator.naturalOrder()));
+
+		return paymentList.stream().collect(Collectors.toMap(
+				Payment::getOrdersId,
+				Function.identity(),
+				(oldPayment, newPayment) -> byPaymentDate.compare(newPayment, oldPayment) >= 0 ? newPayment
+						: oldPayment));
 	}
 
 	@Override
